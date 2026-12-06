@@ -5,7 +5,6 @@
 DMENU="mnu"
 DMENU_V="mnu -l 20"
 SCRIPTS_DIR="$HOME/src/git/scripts"
-TMP_DIR="$HOME/tmp"
 
 run_dust() { dust -br -d 0 "$@"; }
 

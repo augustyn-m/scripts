@@ -14,6 +14,8 @@ notification  Claude needs a permission or an answer, critical urgency.
 Runs only inside tmux, so Claude sessions outside tmux, such as the desktop
 app with its own notifications, stay silent. Stays silent as well while the
 pane is in view: active in its window, in a tmux client that has focus.
+Out of view it also sets the @claude_alert option on the tmux window, which a
+tmux status line can show until the window is visited.
 
 Notifications do not expire, they stay until dismissed.
 
@@ -100,6 +102,8 @@ if [[ $active == 11 ]]; then
         exit 0
     fi
 fi
+
+tmux set-option -w -t "$TMUX_PANE" @claude_alert 1
 
 # dirhaven sessions are named <dir>-<16 hex>; the hash only adds noise here.
 if [[ $session =~ ^(.+)-[0-9a-f]{16}$ ]]; then

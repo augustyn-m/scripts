@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+help() {
+    cat <<'EOF'
+Usage: system-cleanup
+       system-cleanup --help
+
+Free disk space taken by caches and leftovers that programs rebuild on their
+own:
+
+  - Pacman package cache: keep the two newest versions of installed packages,
+    remove packages that are no longer installed.
+  - systemd core dumps.
+  - Paru: remove downloaded sources and built packages from AUR clones, keep
+    the Git history paru uses to show PKGBUILD diffs.
+  - npm package cache.
+  - Trash in ~/.local/share/Trash.
+  - Entries in ~/.cache that were not used for 30 days. Caches in use are
+    kept, so running programs and data they keep there are not broken.
+
+/tmp and /var/tmp are left to systemd-tmpfiles.
+EOF
+}
+
+case "${1:-}" in
+    '')
+        ;;
+    -h|--help)
+        help
+        exit 0
+        ;;
+    *)
+        help >&2
+        exit 1
+        ;;
+esac
+
+# shellcheck disable=SC1091
+source _scripts_config
+isinstalled sudo pacman-contrib find git || exit 1
+
+cache_dir="${XDG_CACHE_HOME:-"$HOME/.cache"}"
+trash_dir="${XDG_DATA_HOME:-"$HOME/.local/share"}/Trash"
+max_age_days=30
+
+free_bytes() { df --output=avail -B1 -- "$HOME" | tail -n 1; }
+
+free_before=$(free_bytes)
+
+info '=> Pacman package cache'
+sudo paccache -rk2
+sudo paccache -ruk0
+
+info '=> systemd core dumps'
+sudo find /var/lib/systemd/coredump -mindepth 1 -delete
+
+info '=> Paru build files'
+for clone in "$cache_dir"/paru/clone/*/; do
+    [[ -d $clone/.git ]] || continue
+    # -ff also removes nested Git repositories that -git packages leave in src/.
+    git -C "$clone" clean -ffdxq || warn "Could not fully clean ${clone}."
+done
+
+if command -v npm >/dev/null; then
+    info '=> npm cache'
+    npm cache clean --force --loglevel=error
+fi
+
+info '=> Trash'
+rm -rf -- "$trash_dir"
+
+info "=> Cache entries unused for $max_age_days days"
+shopt -s nullglob dotglob
+
+# Remove whole entries only. Deleting single old files would leave broken
+# runtimes and browsers that some programs install into the cache. Directory
+# atime is ignored, because listing a directory (also by this loop) updates it.
+for entry in "$cache_dir"/*; do
+    # Paru clones are Git repositories, deleting old objects would break them.
+    [[ $entry == "$cache_dir/paru" ]] && continue
+
+    if ! recent=$(find "$entry" \( -mtime "-$max_age_days" -o \( -type f -atime "-$max_age_days" \) \) -print -quit 2>/dev/null); then
+        warn "Skipped ${entry}: cannot read all of it."
+        continue
+    fi
+
+    if [[ -z $recent ]]; then
+        printf '%s\n' "${entry#"$cache_dir"/}"
+        rm -rf --one-file-system -- "$entry" || warn "Could not fully remove ${entry}."
+    fi
+done
+
+freed=$(( $(free_bytes) - free_before ))
+
+echo
+success "=> Freed $(numfmt --to=iec -- "$freed")"
