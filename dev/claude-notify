@@ -91,11 +91,6 @@ background_target() {
     printf '%s' "$tmux_session"
 }
 
-# Temporary: shows what the hook decides, remove once confirmed.
-debug() {
-    printf '%s\t%s\n' "$(date '+%F %T')" "$*" >>"${XDG_STATE_HOME:-$HOME/.local/state}/claude-notify.log"
-}
-
 # Prints one escaped line for the body: the result: line if there is one,
 # otherwise the start of the text.
 summarize() {
@@ -131,12 +126,9 @@ input=$(cat)
 type=$(jq -r '.notification_type // empty' <<<"$input")
 message=$(jq -r '.message // empty' <<<"$input")
 
-debug "$event" "$type" "${TMUX_PANE:-}" "${CLAUDE_JOB_DIR:+background}" "$message"
-
 # A background session reports its own end with the stop event. The agent list
 # reports it again later, if at all, so only its failures are kept.
 if [[ $type == agent_completed && $message == *\ finished ]]; then
-    debug "skip: agent list repeats a finished session"
     exit 0
 fi
 
@@ -149,7 +141,6 @@ if [[ -n ${TMUX_PANE:-} ]]; then
         clients=$(tmux list-clients -t "$session_id" -F '#{client_flags}' 2>/dev/null)
 
         if [[ $clients == *focused* ]]; then
-            debug "skip: in view"
             exit 0
         fi
     fi
@@ -158,7 +149,6 @@ if [[ -n ${TMUX_PANE:-} ]]; then
 elif [[ -n ${CLAUDE_JOB_DIR:-} ]]; then
     # The stop event has already reported the end of the turn.
     if [[ $type == idle_prompt ]]; then
-        debug "skip: idle prompt"
         exit 0
     fi
 
@@ -221,5 +211,4 @@ else
 fi
 
 # No expiry: the notification waits until dismissed, e.g. with makoctl dismiss.
-notify-send -u "$urgency" -t 0 -a claude "$title" "${body:-Finished, waiting for you.}" 2>>"${XDG_STATE_HOME:-$HOME/.local/state}/claude-notify.log"
-debug "sent: rc=$? target=$target title=$title"
+notify-send -u "$urgency" -t 0 -a claude "$title" "${body:-Finished, waiting for you.}"
