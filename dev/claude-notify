@@ -9,13 +9,18 @@ Usage: claude-notify stop|notification
 Desktop notification for Claude Code hooks. Reads the hook JSON from stdin.
 stop          Claude finished its turn, low urgency.
 notification  Claude needs a permission or an answer, critical urgency.
-              From `claude agents` also when a background session finishes.
+              From `claude agents` also when a background session fails.
 
 Runs only inside tmux, so Claude sessions outside tmux, such as the desktop
 app with its own notifications, stay silent. Stays silent as well while the
 pane is in view: active in its window, in a tmux client that has focus.
 Out of view it also sets the @claude_alert option on the tmux window, which a
 tmux status line can show until the window is visited.
+
+Background sessions from `claude agents` run outside tmux. They always notify,
+because nothing tells whether their chat is open in the agent list. The mark
+goes to the pane with the agent list of the same Claude config in the tmux
+session started in the chat's directory, or to that session's current window.
 
 Notifications do not expire, they stay until dismissed.
 
@@ -55,6 +60,42 @@ agent_last_text() {
     done
 }
 
+# Prints the tmux target for a background chat: the pane with the agent list
+# of the same Claude config in the tmux session whose start directory is the
+# closest parent of the chat's, or that session if it has no such pane.
+background_target() {
+    local cwd=$1 config=${CLAUDE_CONFIG_DIR:-$HOME/.claude} tmux_session pane pid child child_config
+
+    [[ -n $cwd ]] || return 0
+
+    tmux_session=$(
+        tmux list-sessions -F $'#{session_id}\t#{session_path}' 2>/dev/null \
+            | awk -F '\t' -v cwd="$cwd" '$2 == cwd || index(cwd, $2 "/") == 1 { print length($2) "\t" $1 }' \
+            | sort -rn \
+            | head -n 1 \
+            | cut -f 2
+    )
+    [[ -n $tmux_session ]] || return 0
+
+    while IFS=$'\t' read -r pane pid; do
+        for child in $(pgrep -P "$pid" -f '^claude agents'); do
+            child_config=$(tr '\0' '\n' <"/proc/$child/environ" 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p')
+
+            if [[ ${child_config:-$HOME/.claude} == "$config" ]]; then
+                printf '%s' "$pane"
+                return 0
+            fi
+        done
+    done < <(tmux list-panes -s -t "$tmux_session" -F $'#{pane_id}\t#{pane_pid}' 2>/dev/null)
+
+    printf '%s' "$tmux_session"
+}
+
+# Temporary: shows what the hook decides, remove once confirmed.
+debug() {
+    printf '%s\t%s\n' "$(date '+%F %T')" "$*" >>"${XDG_STATE_HOME:-$HOME/.local/state}/claude-notify.log"
+}
+
 # Prints one escaped line for the body: the result: line if there is one,
 # otherwise the start of the text.
 summarize() {
@@ -86,24 +127,57 @@ case "$event" in
     *) help; exit 0 ;;
 esac
 
-[[ -n ${TMUX_PANE:-} ]] || exit 0
-
 input=$(cat)
+type=$(jq -r '.notification_type // empty' <<<"$input")
+message=$(jq -r '.message // empty' <<<"$input")
 
-pane=$(tmux display-message -p -t "$TMUX_PANE" $'#{session_id}\t#S\t#W\t#{pane_active}#{window_active}' 2>/dev/null) || exit 0
-IFS=$'\t' read -r session_id session window active <<<"$pane"
+debug "$event" "$type" "${TMUX_PANE:-}" "${CLAUDE_JOB_DIR:+background}" "$message"
 
-# What happens in a pane in view needs no notification. This also covers
-# `claude agents` reporting the session just left with the left arrow.
-if [[ $active == 11 ]]; then
-    clients=$(tmux list-clients -t "$session_id" -F '#{client_flags}' 2>/dev/null)
-
-    if [[ $clients == *focused* ]]; then
-        exit 0
-    fi
+# A background session reports its own end with the stop event. The agent list
+# reports it again later, if at all, so only its failures are kept.
+if [[ $type == agent_completed && $message == *\ finished ]]; then
+    debug "skip: agent list repeats a finished session"
+    exit 0
 fi
 
-tmux set-option -w -t "$TMUX_PANE" @claude_alert 1
+if [[ -n ${TMUX_PANE:-} ]]; then
+    pane=$(tmux display-message -p -t "$TMUX_PANE" $'#{session_id}\t#S\t#W\t#{pane_active}#{window_active}' 2>/dev/null) || exit 0
+    IFS=$'\t' read -r session_id session window active <<<"$pane"
+
+    # What happens in a pane in view needs no notification.
+    if [[ $active == 11 ]]; then
+        clients=$(tmux list-clients -t "$session_id" -F '#{client_flags}' 2>/dev/null)
+
+        if [[ $clients == *focused* ]]; then
+            debug "skip: in view"
+            exit 0
+        fi
+    fi
+
+    target=$TMUX_PANE
+elif [[ -n ${CLAUDE_JOB_DIR:-} ]]; then
+    # The stop event has already reported the end of the turn.
+    if [[ $type == idle_prompt ]]; then
+        debug "skip: idle prompt"
+        exit 0
+    fi
+
+    cwd=$(jq -r '.cwd // empty' <<<"$input")
+    target=$(background_target "$cwd")
+    session=${cwd##*/}
+    window=
+
+    if [[ -n $target ]]; then
+        session=$(tmux display-message -p -t "$target" '#S')
+        window=$(tmux display-message -p -t "$target" '#W')
+    fi
+else
+    exit 0
+fi
+
+if [[ -n $target ]]; then
+    tmux set-option -w -t "$target" @claude_alert 1
+fi
 
 # dirhaven sessions are named <dir>-<16 hex>; the hash only adds noise here.
 if [[ $session =~ ^(.+)-[0-9a-f]{16}$ ]]; then
@@ -115,8 +189,7 @@ if [[ $event == stop ]]; then
     body=$(summarize "$(jq -r '.last_assistant_message // empty' <<<"$input")")
     urgency=low
 else
-    type=$(jq -r '.notification_type // empty' <<<"$input")
-    message=$(jq -r '.message // "Needs your attention."' <<<"$input")
+    message=${message:-Needs your attention.}
     chat=
     urgency=critical
 
@@ -148,4 +221,5 @@ else
 fi
 
 # No expiry: the notification waits until dismissed, e.g. with makoctl dismiss.
-notify-send -u "$urgency" -t 0 -a claude "$title" "${body:-Finished, waiting for you.}"
+notify-send -u "$urgency" -t 0 -a claude "$title" "${body:-Finished, waiting for you.}" 2>>"${XDG_STATE_HOME:-$HOME/.local/state}/claude-notify.log"
+debug "sent: rc=$? target=$target title=$title"
