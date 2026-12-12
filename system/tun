@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+help() {
+    cat <<'EOF'
+Usage: tun [ls]
+       tun up NAME...
+       tun down NAME...
+       tun down --all
+       tun restart NAME...
+       tun check NAME...
+       tun --help
+
+Manage SSH tunnels defined in ~/.ssh/config.
+
+A tunnel is a Host alias with SessionType none, ControlMaster, ControlPath
+and at least one LocalForward, RemoteForward or DynamicForward. tun starts
+it in the background and controls it through its ControlPath socket, so
+plain `ssh NAME` and `ssh -O exit NAME` work on the same tunnels.
+Only Host lines in ~/.ssh/config are read. Include files and patterns
+are skipped.
+
+Commands:
+  ls          List tunnels with their state and forwards. Default command.
+  up          Start tunnels that are down.
+  down        Stop tunnels. --all stops every running tunnel.
+  restart     Stop and start tunnels, e.g. after a network change.
+  check       Show the state of tunnels. Exits 1 if any of them is down.
+
+Example config:
+  Host app-db
+      HostName app.example.com
+      LocalForward 5433 localhost:5432
+      SessionType none
+      ExitOnForwardFailure yes
+      ServerAliveInterval 15
+      ServerAliveCountMax 3
+      ControlMaster auto
+      ControlPath ~/.ssh/cm-tunnel-%n
+
+Examples:
+  tun
+  tun up app-db
+  tun check app-db
+  tun down --all
+EOF
+}
+
+config="$HOME/.ssh/config"
+
+declare -A forwards=()
+names=()
+
+host_aliases() {
+    awk '
+        tolower($1) == "host" {
+            for (i = 2; i <= NF; i++) {
+                if ($i !~ /[*?!]/ && !seen[$i]++) {
+                    print $i
+                }
+            }
+        }
+    ' "$config"
+}
+
+# Prints the forwards of a tunnel from `ssh -G` output, fails for other hosts.
+tunnel_forwards() {
+    awk '
+        # Drop brackets around IPv4 addresses and host names, keep them for IPv6.
+        function addr(value) {
+            if (value ~ /^\[[^:]*\]:/) {
+                sub(/^\[/, "", value)
+                sub(/\]:/, ":", value)
+            }
+
+            return value
+        }
+
+        function add(text) {
+            list = list sep text
+            sep = ", "
+        }
+
+        $1 == "sessiontype" && $2 == "none" { session = 1 }
+        $1 == "controlmaster" && $2 != "false" { master = 1 }
+        $1 == "controlpath" && $2 != "none" { control = 1 }
+        $1 == "localforward" { add("L " addr($2) " -> " addr($3)) }
+        $1 == "remoteforward" { add("R " addr($2) " -> " addr($3)) }
+        $1 == "dynamicforward" { add("D " addr($2)) }
+
+        END {
+            if (!session || !master || !control || list == "") {
+                exit 1
+            }
+
+            print list
+        }
+    '
+}
+
+load_tunnels() {
+    local name settings list
+
+    while read -r name; do
+        if ! settings=$(ssh -G "$name" </dev/null 2>/dev/null); then
+            warn "Skipping $name, its config cannot be read. Run ssh -G $name to see why."
+            continue
+        fi
+
+        list=$(tunnel_forwards <<<"$settings") || continue
+        names+=("$name")
+        forwards[$name]=$list
+    done < <(host_aliases)
+}
+
+require_tunnels() {
+    local name
+
+    for name in "$@"; do
+        if [[ -z ${forwards[$name]+x} ]]; then
+            fail "Unknown tunnel: $name. Run tun ls to see tunnels."
+        fi
+    done
+}
+
+is_up() {
+    ssh -O check "$1" </dev/null &>/dev/null
+}
+
+print_status() {
+    local name state width=0 status=0
+
+    for name in "$@"; do
+        ((${#name} > width)) && width=${#name}
+    done
+
+    for name in "$@"; do
+        state=up
+
+        if ! is_up "$name"; then
+            state=down
+            status=1
+        fi
+
+        printf '%-*s  %-4s  %s\n' "$width" "$name" "$state" "${forwards[$name]}"
+    done
+
+    return "$status"
+}
+
+start() {
+    local name=$1
+
+    if is_up "$name"; then
+        printf '%s is already up.\n' "$name"
+        return 0
+    fi
+
+    # -f backgrounds ssh after authentication and keeps password prompts working.
+    # stdout goes to /dev/null so the background ssh does not hold a pipe open.
+    if ! ssh -f "$name" >/dev/null; then
+        error "Starting $name failed."
+        return 1
+    fi
+
+    success "$name is up."
+}
+
+stop() {
+    local name=$1
+
+    if ! is_up "$name"; then
+        printf '%s is already down.\n' "$name"
+        return 0
+    fi
+
+    if ! ssh -O exit "$name" </dev/null &>/dev/null; then
+        error "Stopping $name failed."
+        return 1
+    fi
+
+    # The master exits asynchronously, wait so restart does not see it as still up.
+    for _ in {1..20}; do
+        is_up "$name" || break
+        sleep 0.1
+    done
+
+    if is_up "$name"; then
+        error "$name is still up."
+        return 1
+    fi
+
+    success "$name is down."
+}
+
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    help
+    exit 0
+fi
+
+command=${1:-ls}
+[[ $# -gt 0 ]] && shift
+
+# shellcheck disable=SC1091
+source _scripts_config
+isinstalled ssh awk || exit 1
+
+[[ -r $config ]] || fail "Cannot read $config."
+
+load_tunnels
+status=0
+
+case $command in
+    ls)
+        if [[ $# -gt 0 ]]; then
+            help >&2
+            exit 1
+        fi
+
+        if [[ ${#names[@]} -eq 0 ]]; then
+            printf 'No tunnels in %s. See tun --help.\n' "$config"
+            exit 0
+        fi
+
+        print_status "${names[@]}"
+        exit 0
+        ;;
+    check)
+        if [[ $# -eq 0 ]]; then
+            help >&2
+            exit 1
+        fi
+
+        require_tunnels "$@"
+        print_status "$@"
+        exit $?
+        ;;
+    up|restart)
+        if [[ $# -eq 0 ]]; then
+            help >&2
+            exit 1
+        fi
+
+        require_tunnels "$@"
+
+        for name in "$@"; do
+            if [[ $command == restart ]]; then
+                stop "$name" || { status=1; continue; }
+            fi
+
+            start "$name" || status=1
+        done
+        ;;
+    down)
+        if [[ $# -eq 1 && $1 == --all ]]; then
+            set --
+
+            for name in "${names[@]}"; do
+                is_up "$name" && set -- "$@" "$name"
+            done
+
+            if [[ $# -eq 0 ]]; then
+                printf 'No tunnels are up.\n'
+                exit 0
+            fi
+        elif [[ $# -eq 0 ]]; then
+            help >&2
+            exit 1
+        else
+            require_tunnels "$@"
+        fi
+
+        for name in "$@"; do
+            stop "$name" || status=1
+        done
+        ;;
+    *)
+        help >&2
+        exit 1
+        ;;
+esac
+
+exit "$status"

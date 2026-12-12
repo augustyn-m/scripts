@@ -14,13 +14,11 @@ notification  Claude needs a permission or an answer, critical urgency.
 Runs only inside tmux, so Claude sessions outside tmux, such as the desktop
 app with its own notifications, stay silent. Stays silent as well while the
 pane is in view: active in its window, in a tmux client that has focus.
-Out of view it also sets the @claude_alert option on the tmux window, which a
-tmux status line can show until the window is visited.
 
 Background sessions from `claude agents` run outside tmux. They always notify,
-because nothing tells whether their chat is open in the agent list. The mark
-goes to the pane with the agent list of the same Claude config in the tmux
-session started in the chat's directory, or to that session's current window.
+because nothing tells whether their chat is open in the agent list. The title
+takes the tmux session started in the chat's directory and the window with
+the agent list of the same Claude config, or that session's current window.
 
 Notifications do not expire, they stay until dismissed.
 
@@ -144,8 +142,6 @@ if [[ -n ${TMUX_PANE:-} ]]; then
             exit 0
         fi
     fi
-
-    target=$TMUX_PANE
 elif [[ -n ${CLAUDE_JOB_DIR:-} ]]; then
     # The stop event has already reported the end of the turn.
     if [[ $type == idle_prompt ]]; then
@@ -163,10 +159,6 @@ elif [[ -n ${CLAUDE_JOB_DIR:-} ]]; then
     fi
 else
     exit 0
-fi
-
-if [[ -n $target ]]; then
-    tmux set-option -w -t "$target" @claude_alert 1
 fi
 
 # dirhaven sessions are named <dir>-<16 hex>; the hash only adds noise here.
