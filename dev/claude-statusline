@@ -10,6 +10,9 @@ Status line for Claude Code. Reads the status JSON from stdin and prints one
 line: account, model, effort, context use, plan limits with the time the
 5-hour and 7-day windows reset, and git branch.
 
+Effort is colored from cool to hot: grey for low and medium, blue for high,
+peach for xhigh, red for max.
+
 The account is read from the active config directory (CLAUDE_CONFIG_DIR, or
 ~/.claude.json without it), so it shows the account the session really uses,
 whichever alias or tmux window started it.
@@ -32,10 +35,11 @@ esac
 
 input=$(cat)
 
-# Account colors match the tmux window colors.
 purple=$'\e[1;38;2;195;166;255m'
 mint=$'\e[1;38;2;153;255;228m'
 red=$'\e[1;38;2;255;128;128m'
+peach=$'\e[38;2;255;199;153m'
+blue=$'\e[38;2;160;200;255m'
 grey=$'\e[38;2;160;160;160m'
 reset=$'\e[0m'
 
@@ -165,7 +169,13 @@ percent() {
 parts=("$account")
 
 [[ -n $model ]] && parts+=("$model")
-[[ -n $effort ]] && parts+=("$effort")
+case "$effort" in
+    low|medium) parts+=("$grey$effort$reset") ;;
+    high)       parts+=("$blue$effort$reset") ;;
+    xhigh)      parts+=("$peach$effort$reset") ;;
+    max)        parts+=("$red$effort$reset") ;;
+    ?*)         parts+=("$effort") ;;
+esac
 
 with_reset() {
     local part=$1 epoch=$2 format=$3 time
