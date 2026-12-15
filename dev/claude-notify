@@ -120,6 +120,9 @@ case "$event" in
     *) help; exit 0 ;;
 esac
 
+# Notifications are turned off for now. Remove this line to turn them back on.
+exit 0
+
 input=$(cat)
 type=$(jq -r '.notification_type // empty' <<<"$input")
 message=$(jq -r '.message // empty' <<<"$input")
