@@ -4,9 +4,10 @@ set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
     cat <<'EOF'
-Usage: proj
+Usage: proj [DIR...]
 Select a project directory and print its absolute path.
-Lists subdirectories of git, local and http, plus nvim.
+Without arguments lists subdirectories of git, local and http, plus nvim.
+With DIR arguments lists only the subdirectories of those directories.
 Missing locations are skipped. Esc cancels without selecting a directory.
 For changing the current shell folder, use the Zsh proj function that calls
 this executable.
@@ -16,10 +17,6 @@ fi
 
 # shellcheck disable=SC1091
 source _scripts_config
-
-if [[ $# -ne 0 ]]; then
-    fail "Usage: proj"
-fi
 
 isinstalled fd fzf readlink sort || exit 1
 
@@ -33,6 +30,11 @@ single_projects=(
     "$HOME/.config/nvim"
 )
 
+if [[ $# -ne 0 ]]; then
+    project_roots=("$@")
+    single_projects=()
+fi
+
 paths=()
 
 for root in "${project_roots[@]}"; do
@@ -42,7 +44,7 @@ for root in "${project_roots[@]}"; do
 
     while IFS= read -r -d '' dir; do
         paths+=("${dir%/}")
-    done < <(fd --max-depth 1 --type d --print0 . "$root")
+    done < <(fd --max-depth 1 --type d --no-ignore-vcs --print0 . -- "$root")
 done
 
 for dir in "${single_projects[@]}"; do

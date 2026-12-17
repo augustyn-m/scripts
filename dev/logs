@@ -7,7 +7,8 @@ help() {
 Usage: logs [DIR]
 
 Pick workspace logs with fzf and open them in lnav. After lnav exits,
-the picker opens again, Esc in the picker quits.
+the picker opens again, q or Esc in the picker quits.
+The picker has no query input: j and k move, Enter opens.
 Files are listed newest first. Tab marks several files and Ctrl-A marks
 all of them, marked files open merged chronologically.
 DIR defaults to ./logs, or inside tmux to logs/ in the session directory,
@@ -52,13 +53,17 @@ while true; do
     # so it reloads periodically. --track with --id-nth keeps the cursor and marks.
     mapfile -t picked < <(
         FZF_DEFAULT_COMMAND=$list fzf \
+            --height '~50%' \
+            --layout reverse \
+            --no-input \
+            --bind 'j:down,k:up,q:abort' \
             --multi \
             --track \
             --id-nth .. \
             --bind "every(5):reload-sync:$list" \
             --bind 'ctrl-a:select-all' \
             --bind 'enter:accept-non-empty' \
-            --header 'Enter open, Tab mark, Ctrl-A mark all, Esc quit'
+            --header 'j/k move, Enter open, Tab mark, Ctrl-A mark all, q quit'
     )
 
     if [[ ${#picked[@]} -eq 0 ]]; then
