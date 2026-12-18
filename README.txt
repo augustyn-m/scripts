@@ -4,7 +4,7 @@ Personal shell scripts for Arch and sway.
 
 If you want to use them, clone this repository:
 
-    git clone https://github.com/pr0sp3ro/scripts.git ~/src/git/scripts
+    git clone https://github.com/augustyn-m/scripts.git ~/src/git/scripts
 
 Add every subdirectory to PATH. Most scripts source shared/_scripts_config
 through PATH. private/ is ignored by Git.

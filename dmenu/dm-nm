@@ -4,7 +4,7 @@
 # Based on networkmanager-dmenu by Scott Hansen,
 # https://github.com/firecat53/networkmanager-dmenu
 # Copyright (c) 2025 Scott Hansen <tech at firecat53 dot net>
-# Modified by pr0sp3ro. MIT License, see LICENSE.
+# Modified by augustyn-m. MIT License, see LICENSE.
 """NetworkManager command line dmenu script.
 
 To add new connections or enable/disable networking requires policykit
