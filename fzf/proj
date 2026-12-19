@@ -4,10 +4,11 @@ set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
     cat <<'EOF'
-Usage: proj [DIR...]
+Usage: proj [-l] [DIR...]
 Select a project directory and print its absolute path.
 Without arguments lists subdirectories of git, local and http, plus nvim.
 With DIR arguments lists only the subdirectories of those directories.
+With -l lists the DIR arguments themselves instead of their subdirectories.
 Missing locations are skipped. Esc cancels without selecting a directory.
 For changing the current shell folder, use the Zsh proj function that calls
 this executable.
@@ -19,6 +20,17 @@ fi
 source _scripts_config
 
 isinstalled fd fzf readlink sort || exit 1
+
+list_given=false
+
+if [[ ${1:-} == -l ]]; then
+    list_given=true
+    shift
+
+    if [[ $# -eq 0 ]]; then
+        fail "Usage: proj -l DIR..."
+    fi
+fi
 
 project_roots=(
     "$HOME/src/git"
@@ -34,6 +46,11 @@ paths=()
 
 for root in "${project_roots[@]}"; do
     if [[ ! -d $root ]]; then
+        continue
+    fi
+
+    if [[ $list_given == true ]]; then
+        paths+=("${root%/}")
         continue
     fi
 
@@ -55,21 +72,44 @@ done
 
 mapfile -d '' -t records < <(printf '%s\0' "${records[@]}" | LC_ALL=C sort -z -t/ -k1,1 -k2)
 
+width=0
+
+for record in "${records[@]}"; do
+    name=${record%%/*}
+
+    if [[ ${#name} -gt $width ]]; then
+        width=${#name}
+    fi
+done
+
+# Same look as the dirhaven picker: names in an aligned column, paths dimmed.
 print_entries() {
-    local i
+    local i name path
 
     # Numeric IDs keep selection parsing independent of names and paths.
+    # Tabs put the name in its own field, so search skips the paths.
     for i in "${!records[@]}"; do
-        printf '%d\t%s  %s\0' "$i" "${records[i]%%/*}" "${records[i]#*/}"
+        name=${records[i]%%/*}
+        path=${records[i]#*/}
+
+        if [[ $path == "$HOME" || $path == "$HOME"/* ]]; then
+            path="~${path#"$HOME"}"
+        fi
+
+        printf '%d\t%s\t%*s\033[2m%s\033[0m\0' "$i" "$name" "$((width - ${#name} + 1))" '' "$path"
     done
 }
 
 if selected=$(fzf --read0 \
+    --ansi \
     --delimiter='\t' \
     --with-nth=2.. \
+    --nth=1 \
+    --tabstop=1 \
     --layout=reverse \
     --height=80% \
     --prompt='Project> ' \
+    --header='Enter: open | Esc: cancel' \
     --no-multi \
     < <(print_entries)); then
     id=${selected%%$'\t'*}
