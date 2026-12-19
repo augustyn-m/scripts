@@ -13,7 +13,7 @@ host=${host%%:*}
 host=${host,,}
 
 case "$host" in
-    github.com | *.github.com | linear.app | *.linear.app)
+    github.com | *.github.com | linear.app | *.linear.app | slack.com | *.slack.com)
         exec chromium "$url"
         ;;
 esac

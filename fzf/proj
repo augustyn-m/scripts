@@ -26,13 +26,8 @@ project_roots=(
     /srv/http
 )
 
-single_projects=(
-    "$HOME/.config/nvim"
-)
-
 if [[ $# -ne 0 ]]; then
     project_roots=("$@")
-    single_projects=()
 fi
 
 paths=()
@@ -45,12 +40,6 @@ for root in "${project_roots[@]}"; do
     while IFS= read -r -d '' dir; do
         paths+=("${dir%/}")
     done < <(fd --max-depth 1 --type d --no-ignore-vcs --print0 . -- "$root")
-done
-
-for dir in "${single_projects[@]}"; do
-    if [[ -d $dir ]]; then
-        paths+=("$dir")
-    fi
 done
 
 if [[ ${#paths[@]} -eq 0 ]]; then

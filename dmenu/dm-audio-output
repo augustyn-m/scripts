@@ -7,7 +7,7 @@ set -euo pipefail
 
 case "${1:-}" in
     -h|--help)
-        printf 'Usage: dm-audio-output [menu options]\n\nSelect the default audio output and move current playback to it.\n'
+        printf 'Usage: dm-audio-output [menu options]\n\nSelect the default audio output and move current playback to it.\nWith exactly two outputs it switches to the other one without a menu.\n'
         exit 0
         ;;
 esac
@@ -16,23 +16,36 @@ isinstalled mnu pactl jq notify-send || exit 1
 
 default=$(pactl get-default-sink)
 sinks=$(pactl --format=json list sinks)
-options=$(jq -r --arg default "$default" '
-    .[] | "\(.index): \(.description)\(if .name == $default then " [current]" else "" end)"
-' <<< "$sinks")
+# Menu line of a sink: its name as the desktop shows it, the default one marked.
+# shellcheck disable=SC2016 # $default and $choice are jq variables
+label='def entry: (if .name == $default then "* " else "" end) + .description;'
+options=$(jq -r --arg default "$default" "$label .[] | entry" <<< "$sinks")
 
 if [[ -z "$options" ]]; then
     notify-send 'Audio output' 'No output devices available.'
     exit 0
 fi
 
-choice=$(printf '%s\n' "$options" | $DMENU_V -i -p 'Audio output:' "$@") || exit 0
-[[ -n "$choice" ]] || exit 0
+# With two outputs, one of them the default, there is only one way to switch.
+sink=$(jq -r --arg default "$default" '
+    if length == 2 and any(.[]; .name == $default)
+    then .[] | select(.name != $default) | .name
+    else empty
+    end
+' <<< "$sinks")
 
-if ! printf '%s\n' "$options" | grep -Fxq -- "$choice"; then
-    exit 1
+if [[ -z "$sink" ]]; then
+    choice=$(printf '%s\n' "$options" | $DMENU -i -p 'Audio output:' "$@") || exit 0
+    [[ -n "$choice" ]] || exit 0
+
+    # Two identical devices share a description, the first one is used then.
+    sink=$(jq -r --arg default "$default" --arg choice "$choice" \
+        "$label first(.[] | select(entry == \$choice) | .name) // empty" <<< "$sinks")
+    [[ -n "$sink" ]] || exit 1
 fi
 
-sink=${choice%%:*}
+description=$(jq -r --arg sink "$sink" 'first(.[] | select(.name == $sink) | .description)' <<< "$sinks")
+
 inputs=$(pactl list short sink-inputs)
 pactl set-default-sink "$sink"
 
@@ -48,4 +61,4 @@ if (( failed )); then
     exit 1
 fi
 
-notify-send 'Audio output' "${choice#*: }"
+notify-send 'Audio output' "$description"
