@@ -9,6 +9,7 @@ Select a project directory and print its absolute path.
 Without arguments lists subdirectories of git, local and http, plus nvim.
 With DIR arguments lists only the subdirectories of those directories.
 With -l lists the DIR arguments themselves instead of their subdirectories.
+Hidden subdirectories are skipped, except .github.
 Missing locations are skipped. Esc cancels without selecting a directory.
 For changing the current shell folder, use the Zsh proj function that calls
 this executable.
@@ -57,6 +58,11 @@ for root in "${project_roots[@]}"; do
     while IFS= read -r -d '' dir; do
         paths+=("${dir%/}")
     done < <(fd --max-depth 1 --type d --no-ignore-vcs --print0 . -- "$root")
+
+    # fd skips hidden directories, but a .github repository is a project too.
+    if [[ -d $root/.github ]]; then
+        paths+=("${root%/}/.github")
+    fi
 done
 
 if [[ ${#paths[@]} -eq 0 ]]; then
