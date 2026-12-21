@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
 # Default handler for http(s) links opened from other applications.
-# Selected domains open in Chromium, everything else in Brave.
+# Selected domains and local development servers open in Chromium, everything
+# else in Brave.
 
 url=${1:-}
 
@@ -14,6 +15,9 @@ host=${host,,}
 
 case "$host" in
     github.com | *.github.com | linear.app | *.linear.app | slack.com | *.slack.com)
+        exec chromium "$url"
+        ;;
+    localhost | *.localhost | 127.0.0.1)
         exec chromium "$url"
         ;;
 esac
