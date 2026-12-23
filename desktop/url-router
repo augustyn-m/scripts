@@ -14,7 +14,7 @@ host=${host%%:*}
 host=${host,,}
 
 case "$host" in
-    github.com | *.github.com | linear.app | *.linear.app | slack.com | *.slack.com)
+    github.com | *.github.com | linear.app | *.linear.app | slack.com | *.slack.com | meet.google.com)
         exec chromium "$url"
         ;;
     localhost | *.localhost | 127.0.0.1)
