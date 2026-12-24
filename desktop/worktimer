@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+help() {
+    cat <<'EOF'
+Usage: worktimer toggle|status
+       worktimer --help
+
+Lightweight work timer for Waybar. It counts the work time of a day, shows it
+on the bar and tells when the planned hours are over.
+
+toggle  Start or stop counting. The first start of a new day begins from zero.
+status  Count the time since the previous call and print JSON for Waybar. The
+        text is empty while the timer is stopped, which hides the module.
+
+At 3:30 it sends a notification and sets the class "warning", at 4:00 a
+critical notification and the class "critical". The critical one comes back
+every 30 minutes until the timer is stopped.
+
+There is no daemon, the status calls do the counting. More than 2 minutes
+without a call, such as sleep or shutdown, are not counted. After such a break
+the timer goes on, but on a new day it waits for the next start. Work past
+midnight belongs to the day it was started on.
+
+The history in ~/shrd/doc/worktimer_days.txt has a line for each day and a
+total for each week. Weekdays without work are filled in at the next start.
+Earlier days can be corrected by hand while the timer is stopped, as 4h 30min
+or 4:30. The totals follow at the next start.
+
+Waybar module:
+  "custom/worktimer": {
+      "exec": "worktimer status",
+      "return-type": "json",
+      "interval": 10,
+      "signal": 9,
+      "on-click": "worktimer toggle"
+  }
+EOF
+}
+
+warning_limit=210
+finish_limit=240
+finish_repeat=30
+max_gap=120
+waybar_signal=9
+
+history_file="$HOME/shrd/doc/worktimer_days.txt"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/worktimer"
+state_file="$state_dir/state"
+
+# The state is one line: the day, its counted seconds, 1 while counting, the
+# time of the last count and the last announced limit in minutes.
+load_state() {
+    day=''
+    seconds=0
+    running=0
+    last=0
+    announced=0
+
+    if [[ -f $state_file ]]; then
+        read -r day seconds running last announced < "$state_file"
+    fi
+}
+
+save_state() {
+    printf '%s %d %d %d %d\n' "$day" "$seconds" "$running" "$last" "$announced" > "$state_file.tmp"
+    mv -- "$state_file.tmp" "$state_file"
+}
+
+clock() {
+    printf '%d:%02d' "$(($1 / 60))" "$(($1 % 60))"
+}
+
+# The shared tag makes a new notification replace the previous one. It runs in
+# the background, so a missing notification daemon cannot stop the counting,
+# and without the lock, which it could otherwise hold for long.
+notify() {
+    local urgency=$1
+    local message=$2
+
+    notify-send \
+        --app-name=worktimer \
+        --urgency="$urgency" \
+        --hint=string:x-canonical-private-synchronous:worktimer \
+        "$message" \
+        >/dev/null 2>&1 < /dev/null 9>&- &
+}
+
+stop() {
+    running=0
+    notify normal "WT $(clock "$((seconds / 60))") stopped"
+}
+
+count() {
+    local elapsed=$((now - last))
+
+    if ((elapsed >= 0 && elapsed <= max_gap)); then
+        seconds=$((seconds + elapsed))
+    elif [[ $day != "$today" ]]; then
+        stop
+    fi
+
+    last=$now
+}
+
+announce_limit() {
+    local minutes=$((seconds / 60))
+    local limit=0
+    local urgency=normal
+
+    if ((minutes >= finish_limit)); then
+        limit=$((minutes - (minutes - finish_limit) % finish_repeat))
+        urgency=critical
+    elif ((minutes >= warning_limit)); then
+        limit=$warning_limit
+    fi
+
+    if ((limit > announced)); then
+        announced=$limit
+        notify "$urgency" "WT $(clock "$limit")"
+    fi
+}
+
+# Writes the current day and all week totals again. Other lines stay as they
+# are, so corrections and notes made by hand are kept.
+update_history() {
+    mkdir -p -- "${history_file%/*}"
+    touch -- "$history_file"
+
+    LC_ALL=C gawk -v day="$day" -v minutes="$((seconds / 60))" '
+        function duration(value) {
+            if (value < 60) {
+                return value "min"
+            }
+
+            return int(value / 60) "h " value % 60 "min"
+        }
+
+        function day_line(time, value) {
+            return strftime("%A %d.%m.%Y", time) ": " duration(value)
+        }
+
+        function print_total() {
+            if (week != "") {
+                printf "\nWeek total: %s\n", duration(total)
+            }
+        }
+
+        function print_day(time, line,    value, part) {
+            if (strftime("%G-%V", time) != week) {
+                print_total()
+
+                if (week != "") {
+                    print ""
+                }
+
+                week = strftime("%G-%V", time)
+                total = 0
+            }
+
+            value = substr(line, index(line, ":") + 1)
+
+            if (match(value, /^ *([0-9]+)(:| *h) *([0-9]+)?/, part)) {
+                total += part[1] * 60 + part[3]
+            } else if (match(value, /^ *([0-9]+) *m/, part)) {
+                total += part[1]
+            }
+
+            print line
+        }
+
+        # Noon keeps a step of 24 hours on the next day when the clocks change.
+        BEGIN {
+            split(day, date, "-")
+            current = mktime(date[1] " " date[2] " " date[3] " 12 00 00")
+        }
+
+        /^$/ || /^Week total:/ {
+            next
+        }
+
+        match($0, /^[A-Z][a-z]+ ([0-9]{2})\.([0-9]{2})\.([0-9]{4}):/, date) {
+            previous = mktime(date[3] " " date[2] " " date[1] " 12 00 00")
+
+            if (date[3] "-" date[2] "-" date[1] == day) {
+                $0 = day_line(current, minutes)
+                written = 1
+            }
+
+            print_day(previous, $0)
+            next
+        }
+
+        {
+            print
+        }
+
+        END {
+            if (!written) {
+                if (previous) {
+                    time = previous + 86400
+
+                    while (strftime("%Y-%m-%d", time) < day) {
+                        if (strftime("%u", time) <= 5) {
+                            print_day(time, day_line(time, 0))
+                        }
+
+                        time += 86400
+                    }
+                }
+
+                print_day(current, day_line(current, minutes))
+            }
+
+            print_total()
+        }
+    ' "$history_file" > "$history_file.tmp"
+
+    mv -- "$history_file.tmp" "$history_file"
+}
+
+print_status() {
+    local class=''
+
+    if ((!running)); then
+        printf '{"text":""}\n'
+        return
+    fi
+
+    if ((seconds / 60 >= finish_limit)); then
+        class=critical
+    elif ((seconds / 60 >= warning_limit)); then
+        class=warning
+    fi
+
+    printf '{"text":"WT %s","tooltip":"Work time today, click to stop","class":"%s"}\n' \
+        "$(clock "$((seconds / 60))")" "$class"
+}
+
+toggle() {
+    isinstalled gawk notify-send pkill || exit 1
+
+    if ((running)); then
+        count
+    fi
+
+    # Counting itself stops the timer when a new day came during a break.
+    if ((running)); then
+        stop
+    else
+        if [[ $day != "$today" ]]; then
+            day=$today
+            seconds=0
+            announced=0
+        fi
+
+        running=1
+        last=$now
+    fi
+
+    save_state
+    update_history
+
+    # A Waybar that is just starting has no signal handlers yet and would be
+    # ended by the signal. It reads the state on its own anyway.
+    pkill -RTMIN+"$waybar_signal" --older 2 -x waybar || true
+}
+
+status() {
+    local minutes=$((seconds / 60))
+
+    if ((running)); then
+        count
+        announce_limit
+        save_state
+
+        if ((seconds / 60 != minutes)); then
+            update_history
+        fi
+    fi
+
+    print_status
+}
+
+case "${1:-}" in
+    toggle | status)
+        command=$1
+        ;;
+    -h | --help)
+        help
+        exit 0
+        ;;
+    *)
+        help >&2
+        exit 1
+        ;;
+esac
+
+mkdir -p -- "$state_dir"
+exec 9> "$state_dir/lock"
+flock 9
+
+now=$EPOCHSECONDS
+printf -v today '%(%F)T' "$now"
+
+load_state
+"$command"

@@ -4,23 +4,26 @@ set -euo pipefail
 
 help() {
     cat <<'EOF'
-Usage: ws-open WORKSPACES_DIR SESSION_ID
+Usage: ws-open WORKSPACES_DIR SESSION_ID [PANE_ID]
 
 Select a repository of the workspace of a tmux session with proj, then open
 a window in it, named after the directory. If a pane of the session was started
 in that directory, switches to its window instead of opening another one.
+
+With PANE_ID always opens a new pane to the right of that pane instead.
 
 The workspace is WORKSPACES_DIR/<session name>, with the hash suffix added by
 dirhaven or projt removed. Its repositories are the additionalDirectories in
 its .claude/settings.json, without WORKSPACES_DIR itself. When the session has
 no such workspace, proj lists its default project directories.
 
-Meant for a tmux popup, see the M-e binding in tmux.conf. The binding passes
-the session id, because inside a popup tmux does not know the pane under it.
-Esc cancels without opening a window.
+Meant for a tmux popup, see the M-e and M-E bindings in tmux.conf. They pass
+the ids, because inside a popup tmux does not know the pane under it.
+Esc cancels without opening anything.
 
-Example:
+Examples:
   ws-open ~/workspaces '$3'
+  ws-open ~/workspaces '$3' %5
 EOF
 }
 
@@ -32,14 +35,15 @@ fi
 # shellcheck disable=SC1091
 source _scripts_config
 
-if [[ $# -ne 2 ]]; then
-    fail "Usage: ws-open WORKSPACES_DIR SESSION_ID"
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+    fail "Usage: ws-open WORKSPACES_DIR SESSION_ID [PANE_ID]"
 fi
 
 isinstalled tmux jq readlink || exit 1
 
 workspaces_dir=$(readlink -f -- "$1")
 session_id=$2
+pane_id=${3:-}
 session_name=$(tmux display-message -p -t "$session_id" '#{session_name}')
 
 if [[ $session_name =~ ^(.+)-[0-9a-f]{16}$ ]]; then
@@ -65,6 +69,12 @@ fi
 
 if [[ -z $selected ]]; then
     exit 0
+fi
+
+# Closes the popup first, because a closing popup gives the focus back to the
+# pane under it and the new pane would not be active.
+if [[ -n $pane_id ]]; then
+    exec tmux display-popup -C \; split-window -h -t "$pane_id" -c "$selected"
 fi
 
 # Matches by start directory, not by window name: windows without a set name
