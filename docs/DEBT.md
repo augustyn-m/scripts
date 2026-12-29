@@ -1,0 +1,1 @@
+- `dev/tmux-agents`, `list_agents()`: finished agents without a process count for 24 hours from their start, not from their end, so one that ran longer is not counted. Switch to the end time when `claude agents --json` has it.

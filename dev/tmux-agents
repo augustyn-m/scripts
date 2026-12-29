@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+help() {
+    cat <<'EOT'
+Usage: tmux-agents
+
+Count Claude Code agents for each tmux session and store the counts in the
+session option @agents, for the tmux status line:
+
+  set -g status-right '#(tmux-agents)#{S: #{session_name}#{@agents}}'
+
+@agents holds the non-zero counts, each with its own sign: !1 waiting for you
+(orange), ●2 working (green), ✓4 finished (grey). It is unset for a session
+without agents. The ! lets the status line highlight a waiting session with
+#{m:*!*,#{@agents}}.
+
+Finished agents count while their process runs or for 24 hours after their
+start, until they are removed from the list in `claude agents`.
+
+An agent belongs to the session whose start directory is the agent's directory
+or its closest parent, the oldest one if several match. Agents come from `claude agents --json` for each Claude
+config directory: ~/.claude and ~/.claude1 to ~/.claude9.
+
+Prints only an empty line, so tmux shows just the counts. Ends after a pause,
+because tmux would otherwise run it again on every redraw of the status line.
+EOT
+}
+
+if [[ $# -gt 0 ]]; then
+    help
+    exit 0
+fi
+
+# Prints "<working|waiting|finished><tab><directory>" for each agent.
+# shortcut: the 24 hours run from the agent's start, so one that ran longer and
+# lost its process is not counted, switch to the end time when --json has it.
+list_agents() {
+    local config
+
+    for config in "$HOME"/.claude "$HOME"/.claude[1-9]; do
+        [[ -d $config ]] || continue
+
+        CLAUDE_CONFIG_DIR=$config claude agents --json --all 2>/dev/null
+    done | jq -r '
+        .[]
+        | (.state // .status) as $state
+        | (
+            if $state == "blocked" or .status == "waiting" then "waiting"
+            elif $state == "working" or $state == "running" or $state == "busy" then "working"
+            else "finished"
+            end
+        ) as $group
+        | select($group != "finished" or .pid != null or .startedAt / 1000 > now - 86400)
+        | [$group, .cwd]
+        | @tsv
+    '
+}
+
+# Prints "<session id><tab><new @agents>" for each session whose counts changed.
+# Setting an option redraws the status line, so unchanged values are left out.
+changed_counts() {
+    awk -F '\t' '
+        # Session ids look like $12, a lower number is an older session.
+        function closer(id, best) {
+            if (best == "") {
+                return 1
+            }
+
+            if (length(path[id]) != length(path[best])) {
+                return length(path[id]) > length(path[best])
+            }
+
+            return substr(id, 2) + 0 < substr(best, 2) + 0
+        }
+
+        NR == FNR {
+            path[$1] = $2
+            current[$1] = $3
+            next
+        }
+
+        {
+            best = ""
+
+            for (id in path) {
+                inside = $2 == path[id] || index($2, path[id] "/") == 1
+
+                if (inside && closer(id, best)) {
+                    best = id
+                }
+            }
+
+            if (best != "") {
+                count[best, $1]++
+            }
+        }
+
+        END {
+            for (id in path) {
+                value = ""
+
+                if (count[id, "waiting"]) {
+                    value = value " #[fg=#ffb86c,bold]!" count[id, "waiting"]
+                }
+
+                if (count[id, "working"]) {
+                    value = value " #[fg=#50fa7b,nobold]●" count[id, "working"]
+                }
+
+                if (count[id, "finished"]) {
+                    value = value " #[fg=#808080,nobold]✓" count[id, "finished"]
+                }
+
+                if (value != current[id]) {
+                    print id "\t" value
+                }
+            }
+        }
+    ' "$1" "$2"
+}
+
+# tmux shows "not ready" for a command that runs over a second without output.
+echo
+
+changed_counts \
+    <(tmux list-sessions -F $'#{session_id}\t#{session_path}\t#{@agents}' 2>/dev/null) \
+    <(list_agents) \
+    | while IFS=$'\t' read -r session value; do
+        if [[ -n $value ]]; then
+            tmux set-option -t "$session" @agents "$value"
+        else
+            tmux set-option -u -t "$session" @agents
+        fi
+    done
+
+# tmux does not start the command again while it runs.
+sleep 4
