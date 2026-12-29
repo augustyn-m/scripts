@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+help() {
+    cat <<'EOT'
+Usage: git-prune-merged [-n|--dry-run] REPO_DIR ...
+
+Delete local branches whose GitHub pull request is merged. A branch is deleted
+only when its last commit is exactly the head commit of the merged pull request,
+so commits added later are never lost.
+
+Never deletes:
+  - the default branch and branches that merged pull requests went into
+  - branches checked out in the repository or in any of its worktrees
+  - branches without a merged pull request
+
+Changes nothing on GitHub. Prints the commit of every deleted branch, restore
+one with: git -C REPO_DIR branch NAME COMMIT
+
+Options:
+  -n, --dry-run  Show what would be deleted.
+  -h, --help     Show this help.
+
+Returns a nonzero exit code if any repository fails.
+
+Example:
+  git-prune-merged --dry-run ~/src/git/app ~/src/git/api
+EOT
+}
+
+dry_run=0
+
+case "${1:---help}" in
+    -h|--help) help; exit 0 ;;
+    -n|--dry-run) dry_run=1; shift ;;
+esac
+
+# shellcheck disable=SC1091
+source _scripts_config
+isinstalled git gh || exit 1
+
+[[ $# -gt 0 ]] || fail "No repository given. Run git-prune-merged --help."
+
+# Check every argument before any branch is deleted, so an option given after
+# a path is not ignored.
+for arg in "$@"; do
+    [[ $arg != -* ]] || fail "Unexpected option: $arg. Options go before the repositories."
+done
+
+prune_repo() {
+    local dir=$1 default pulls branches base name commit worktree
+    local deleted=0 result=0
+    local -A keep=() merged=()
+
+    git -C "$dir" rev-parse --git-dir >/dev/null || return 1
+    default=$(cd "$dir" && gh repo view --json defaultBranchRef --jq .defaultBranchRef.name) || return 1
+    [[ -n $default ]] || { error "No default branch on GitHub: $dir"; return 1; }
+
+    pulls=$(cd "$dir" && gh pr list --state merged --limit 10000 --json headRefName,headRefOid,baseRefName \
+        --jq '.[] | "\(.headRefName) \(.headRefOid) \(.baseRefName)"') || return 1
+
+    branches=$(git -C "$dir" for-each-ref refs/heads \
+        --format='%(refname:lstrip=2) %(objectname) %(worktreepath)') || return 1
+
+    keep[$default]=1
+
+    while read -r name commit base; do
+        [[ -n $name ]] || continue
+        merged["$name $commit"]=1
+        keep[$base]=1
+    done <<<"$pulls"
+
+    while read -r name commit worktree; do
+        [[ -n $name && -z ${keep[$name]:-} && -n ${merged["$name $commit"]:-} ]] || continue
+
+        if [[ -n $worktree ]]; then
+            printf 'kept, checked out in %s: %s\n' "$worktree" "$name"
+            continue
+        fi
+
+        if [[ $dry_run -eq 0 ]] && ! git -C "$dir" branch --quiet -D -- "$name"; then
+            result=1
+            continue
+        fi
+
+        printf '%s %s\n' "$name" "$commit"
+        deleted=$((deleted + 1))
+    done <<<"$branches"
+
+    if [[ $dry_run -eq 1 ]]; then
+        printf 'Would delete: %s\n' "$deleted"
+    else
+        printf 'Deleted: %s\n' "$deleted"
+    fi
+
+    return "$result"
+}
+
+status=0
+
+for dir in "$@"; do
+    printf '\n[%s]\n' "$dir"
+    prune_repo "$dir" || status=1
+done
+
+exit "$status"
