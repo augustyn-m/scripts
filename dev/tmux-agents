@@ -12,7 +12,7 @@ session option @agents, for the tmux status line:
   set -g status-right '#(tmux-agents)#{S: #{session_name}#{@agents}}'
 
 @agents holds the non-zero counts, each with its own sign: !1 waiting for you
-(orange), ●2 working (green), ✓4 finished (grey). It is unset for a session
+(orange), •2 working (green), √4 finished (grey). It is unset for a session
 without agents. The ! lets the status line highlight a waiting session with
 #{m:*!*,#{@agents}}.
 
@@ -101,16 +101,17 @@ changed_counts() {
             for (id in path) {
                 value = ""
 
+                # Signs one cell wide in Iosevka. ● and ✓ take two there and cover the number.
                 if (count[id, "waiting"]) {
                     value = value " #[fg=#ffb86c,bold]!" count[id, "waiting"]
                 }
 
                 if (count[id, "working"]) {
-                    value = value " #[fg=#50fa7b,nobold]●" count[id, "working"]
+                    value = value " #[fg=#50fa7b,nobold]•" count[id, "working"]
                 }
 
                 if (count[id, "finished"]) {
-                    value = value " #[fg=#808080,nobold]✓" count[id, "finished"]
+                    value = value " #[fg=#808080,nobold]√" count[id, "finished"]
                 }
 
                 if (value != current[id]) {
