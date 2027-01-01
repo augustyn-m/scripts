@@ -17,6 +17,9 @@ case "$host" in
     github.com | *.github.com | linear.app | *.linear.app | slack.com | *.slack.com | meet.google.com)
         exec chromium "$url"
         ;;
+    facebook.com | *.facebook.com | instagram.com | *.instagram.com)
+        exec chromium "$url"
+        ;;
     localhost | *.localhost | 127.0.0.1)
         exec chromium "$url"
         ;;
